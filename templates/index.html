@@ -55,6 +55,7 @@
         <button class="tab" data-tab="system"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M19 9h3M19 15h3M2 9h3M2 15h3"/></svg><span data-i18n="tabs.system">System</span></button>
         <button class="tab" data-tab="diagnostics"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><span data-i18n="tabs.diagnostics">Diagnostics</span></button>
         <button class="tab" data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span data-i18n="tabs.settings">Settings</span></button>
+        <button class="tab" data-tab="help"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></svg><span data-i18n="tabs.help">Help</span></button>
       </nav>
     </div>
   </div>
@@ -456,6 +457,83 @@
       </div>
     </div>
   </section>
+  <!-- HELP -->
+  <section class="tab-content" id="tab-help">
+    <div class="page-head">
+      <h2 data-i18n="tabs.help">Help</h2>
+      <p data-i18n="page.help">First steps, contact, libraries and licenses.</p>
+    </div>
+    <div class="dash-grid">
+      <div class="card">
+        <h2 data-i18n="help.start">First steps</h2>
+        <ol class="help-steps">
+          <li data-i18n="help.start_1">Open Screens and click "Identify monitors" to see which display is which.</li>
+          <li data-i18n="help.start_2">Enter the web page for each screen and choose its monitor output.</li>
+          <li data-i18n="help.start_3">Click "Save and apply". Only changed screens are restarted.</li>
+          <li data-i18n="help.start_4">Set a password under Settings if other people use the same network.</li>
+        </ol>
+        <h2 class="card-subtitle" data-i18n="help.problems">If something does not work</h2>
+        <ul class="help-steps">
+          <li data-i18n="help.problem_missing">A page is missing: open Diagnostics and run the analysis while it is missing.</li>
+          <li data-i18n="help.problem_swapped">Pages are swapped: use "Swap screens" under Screens, then save.</li>
+          <li data-i18n="help.problem_rotation">Rotation has no effect: on Wayland the package wlr-randr is required (sudo apt install wlr-randr).</li>
+          <li data-i18n="help.problem_airplay">AirPlay device not visible: the Pi and the device must be on the same network and avahi-daemon must be running.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="help.contact">Contact</h2>
+        <dl class="contact-list">
+          <div><dt data-i18n="help.website">Website</dt>
+            <dd><a href="https://241193.de" target="_blank" rel="noopener noreferrer">241193.de</a></dd></div>
+          <div><dt>LinkedIn</dt>
+            <dd><a href="https://www.linkedin.com/in/dennis-reuther-48a3ba24a/" target="_blank" rel="noopener noreferrer">Dennis Reuther</a></dd></div>
+          <div><dt data-i18n="help.email">Email</dt>
+            <dd><a href="mailto:info@241193.de">info@241193.de</a></dd></div>
+          <div><dt>GitHub</dt>
+            <dd><a href="https://github.com/WEXiT/PiScreenPortal" target="_blank" rel="noopener noreferrer">WEXiT/PiScreenPortal</a><br>
+              <a href="https://github.com/WEXiT/werkblick" target="_blank" rel="noopener noreferrer">WEXiT/werkblick</a></dd></div>
+        </dl>
+        <p class="muted"><a href="https://github.com/WEXiT/PiScreenPortal/issues" target="_blank" rel="noopener noreferrer" data-i18n="help.report">Report a problem on GitHub</a></p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 data-i18n="help.libraries">Libraries and licenses</h2>
+      <p class="muted" data-i18n="help.libraries_desc">PiScreenPortal builds on these open-source projects. Thank you to everyone who maintains them.</p>
+      <div id="help-licenses"></div>
+      <p class="muted" data-i18n="help.more_note">* contains further parts under other licenses, see the project's license page.</p>
+    </div>
+
+    <div class="card">
+      <h2 data-i18n="help.own_license">PiScreenPortal license</h2>
+      <p class="muted" data-i18n="help.own_license_desc">PiScreenPortal is free software under the MIT license.</p>
+      <details class="monitor-details">
+        <summary data-i18n="help.show_license">Show license text</summary>
+        <pre class="license-text">MIT License
+
+Copyright (c) 2026 Dennis Reuther
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+      </details>
+    </div>
+  </section>
 </main>
 
 <div class="save-bar" aria-live="polite">
@@ -500,6 +578,7 @@
 </footer>
 
 <script src="/static/i18n.js"></script>
+<script src="/static/licenses.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# These run on the Raspberry Pi. A Windows checkout copied over with scp must
+# not contain CRLF, otherwise bash and systemd fail.
+*.sh text eol=lf
+*.service text eol=lf

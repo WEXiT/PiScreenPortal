@@ -303,6 +303,9 @@ def normalize_config(cfg: dict) -> dict:
     cfg["restart_on_crash"] = bool(cfg.get("restart_on_crash", True))
     cfg["disable_keyring"] = bool(cfg.get("disable_keyring", True))
     cfg["auto_reboot"] = normalize_auto_reboot(cfg.get("auto_reboot"))
+    for key in ("auth", "presentation"):
+        if not isinstance(cfg.get(key), dict):
+            cfg[key] = _clone_default(DEFAULT_CONFIG[key])
     cfg["chromium_flags"] = normalize_chromium_flags(cfg.get("chromium_flags"))
     return cfg
 
@@ -400,7 +403,12 @@ def validate_config_payload(cfg: dict, previous: dict | None = None
                 "zugewiesen.")
         if output:
             assigned_outputs.add(output)
-    cfg["auth"] = _migrate_auth(cfg.get("auth"), (previous or {}).get("auth"))
+    old_auth = (previous or {}).get("auth")
+    # Fehlt "auth" (z.B. Import einer gekuerzten Datei), bleibt der
+    # Zugangsschutz wie er ist, statt still abgeschaltet zu werden.
+    cfg["auth"] = _migrate_auth(
+        cfg["auth"] if isinstance(cfg.get("auth"), dict) else old_auth,
+        old_auth)
     auth = cfg["auth"]
     if auth.get("enabled") and (not auth.get("username")
                                 or not auth.get("password_hash")):
@@ -542,6 +550,16 @@ def logs_for_language(text: str, lang: str) -> str:
     if lang != "en":
         return text
     replacements = [
+        (" konnte nicht sichtbar auf ", " could not be shown on "),
+        (" liegt nicht auf ", " is not on "),
+        (" und wird neu positioniert", " and is being repositioned"),
+        (" positioniert werden", ""),
+        (" positioniert", " positioned"),
+        ("Fenster fuer Bildschirm", "Window for screen"),
+        ("kein sichtbares Fenster auf", "no visible window on"),
+        ("Monitor-Layout aktiviert:", "Monitor layout applied:"),
+        ("Monitor-Layout konnte nicht aktiviert werden:",
+         "Monitor layout could not be applied:"),
         ("Config-Fehler, lade Defaults:", "Config error, loading defaults:"),
         ("Config-Fehler, lade Sicherung", "Config error, loading backup"),
         ("Config-Sicherung fehlgeschlagen:", "Config backup failed:"),
@@ -657,7 +675,12 @@ VIRTUAL_OUTPUT_PREFIXES = (
     "dummy",
     "headless",
     "xvfb",
+    # Platzhalter-Ausgang von wlroots (labwc/wayfire), solange kein Monitor
+    # angeschlossen ist.
+    "noop-",
 )
+# XWayland legt beim Hotplug kurzzeitig Ausgaenge ohne echten Namen an.
+XWAYLAND_PLACEHOLDER_RE = re.compile(r"^XWAYLAND\d+$", re.I)
 
 
 def is_physical_output_name(name: str) -> bool:
@@ -774,6 +797,14 @@ def parse_xrandr_monitors(output: str) -> list:
             current_monitor["mode"] = mode_name
             current_monitor["rate"] = current_rate
     finish_edid()
+    # Aeltere XWayland-Versionen kennen nur XWAYLANDn; dort sind es die echten
+    # Monitore. Neben benannten Ausgaengen oder ohne Bild sind es Artefakte.
+    named = any(not XWAYLAND_PLACEHOLDER_RE.match(m["name"]) for m in monitors)
+    monitors = [
+        m for m in monitors
+        if not XWAYLAND_PLACEHOLDER_RE.match(m["name"])
+        or (m["active"] and not named)
+    ]
     monitors.sort(key=lambda m: (
         not m["active"], m["x"], m["name"].lower()))
     return monitors
@@ -787,10 +818,15 @@ def detect_monitors() -> list:
         ).decode("utf-8", errors="ignore")
     except Exception as e:
         detect_monitors.last_query_ok = False
-        log(f"xrandr fehlgeschlagen: {e}")
+        # Der Watchdog fragt alle zwei Sekunden. Denselben Fehler nur einmal
+        # melden, sonst laeuft das Log ohne Display voll (SD-Karte).
+        if str(e) != detect_monitors.last_error:
+            detect_monitors.last_error = str(e)
+            log(f"xrandr fehlgeschlagen: {e}")
         return []
 
     detect_monitors.last_query_ok = True
+    detect_monitors.last_error = ""
     monitors = parse_xrandr_monitors(out)
     update_display_mode_cache(monitors)
     remember_monitors(monitors)
@@ -798,6 +834,7 @@ def detect_monitors() -> list:
 
 
 detect_monitors.last_query_ok = True
+detect_monitors.last_error = ""
 
 MONITOR_SNAPSHOT_TTL = 2.0
 _MONITOR_SNAPSHOT_LOCK = threading.Lock()
@@ -1067,8 +1104,88 @@ def _cpu_percent() -> str:
         return ""
 
 
+def wayland_env() -> dict | None:
+    """Umgebung fuer Wayland-Werkzeuge oder None, wenn kein Wayland laeuft.
+
+    Der systemd-Dienst startet ausserhalb der Desktop-Sitzung und setzt
+    XDG_SESSION_TYPE=x11 fest. Verlaesslich ist nur der Socket, den der
+    Compositor in XDG_RUNTIME_DIR anlegt.
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or (
+        f"/run/user/{uid}" if uid is not None else "")
+    if not runtime:
+        return None
+    try:
+        sockets = sorted(
+            p.name for p in Path(runtime).glob("wayland-*")
+            if re.fullmatch(r"wayland-\d+", p.name) and p.is_socket())
+    except OSError:
+        return None
+    if not sockets:
+        return None
+    env = display_env()
+    env["XDG_RUNTIME_DIR"] = runtime
+    if env.get("WAYLAND_DISPLAY") not in sockets:
+        env["WAYLAND_DISPLAY"] = sockets[0]
+    return env
+
+
+# xrandr und wl_output zaehlen beide gegen den Uhrzeigersinn.
+WAYLAND_TRANSFORMS = {
+    "normal": "normal", "left": "90", "inverted": "180", "right": "270",
+}
+
+
+def parse_wlr_randr(output: str) -> dict:
+    """{Ausgangsname: (x, y) oder None} aus der Ausgabe von `wlr-randr`."""
+    outputs = {}
+    current = None
+    for line in (output or "").splitlines():
+        if line and not line[0].isspace():
+            current = line.split()[0]
+            outputs[current] = None
+            continue
+        match = re.match(r"^\s+Position:\s*(-?\d+)\s*,\s*(-?\d+)", line)
+        if match and current:
+            outputs[current] = (int(match.group(1)), int(match.group(2)))
+    return outputs
+
+
+def _wlr_randr(args: list[str], env: dict) -> tuple[bool, str]:
+    if not shutil.which("wlr-randr"):
+        return False, "wlr-randr ist nicht installiert (sudo apt install wlr-randr)"
+    try:
+        r = subprocess.run(["wlr-randr", *args], env=env,
+                           capture_output=True, timeout=8)
+    except Exception as e:
+        return False, str(e)
+    if r.returncode != 0:
+        error = (r.stderr + r.stdout).decode("utf-8", "ignore").strip()
+        return False, error or f"Exit-Code {r.returncode}"
+    return True, r.stdout.decode("utf-8", "ignore")
+
+
+def wayland_output_name(name: str, position: tuple | None, env: dict) -> str:
+    """Name des Ausgangs beim Compositor.
+
+    Aeltere XWayland-Versionen melden ueber xrandr nur XWAYLAND0/1. Dann wird
+    der echte Name (HDMI-A-1) ueber die Position gefunden.
+    """
+    if not XWAYLAND_PLACEHOLDER_RE.match(name):
+        return name
+    ok, out = _wlr_randr([], env)
+    outputs = parse_wlr_randr(out) if ok else {}
+    for candidate, candidate_position in outputs.items():
+        if position is not None and candidate_position == position:
+            return candidate
+    return name
+
+
 def session_type() -> str:
     """Gibt "x11", "wayland" oder "unknown" zurück."""
+    if wayland_env() is not None:
+        return "wayland"
     env_val = (os.environ.get("XDG_SESSION_TYPE") or "").strip().lower()
     if env_val in ("x11", "wayland"):
         return env_val
@@ -1388,9 +1505,10 @@ def services_status() -> dict:
         # Warnungen
         warn = None
         if key == "unclutter" and sess == "wayland" and entry.get("installed"):
-            warn = ("unclutter ist installiert, hat aber auf Wayland keine "
-                    "Wirkung. Für Cursor-Ausblenden bitte eine X11-Sitzung "
-                    "verwenden (raspi-config → Advanced → Wayland → X11).")
+            warn = ("Unter Wayland wirkt unclutter nur über den "
+                    "Kiosk-Fenstern. Bleibt der Mauszeiger sichtbar, bitte "
+                    "eine X11-Sitzung verwenden (raspi-config → Advanced → "
+                    "Wayland → X11).")
         elif (typ in ("binary", "process")) and not entry.get("installed"):
             warn = f"'{primary}' ist nicht installiert."
         entry["warn"] = warn
@@ -2408,9 +2526,15 @@ def wifi_add(ssid: str, password: str, hidden: bool = False,
     if not ssid:
         return False, "SSID fehlt"
     con_name = f"pisp-{ssid}"
-    # Vorhandenes Profil mit gleichem Namen entfernen
-    subprocess.run(["sudo", "-n", "nmcli", "connection", "delete", con_name],
-                   capture_output=True, timeout=10)
+    # Das alte Profil erst loeschen, wenn das neue angelegt ist. Sonst ist
+    # der Pi nach einem Tippfehler (z.B. zu kurzes Passwort) dauerhaft offline.
+    old_uuids = [
+        parts[1] for parts in (
+            nmcli_split(line) for line in
+            _run(["nmcli", "-t", "-f", "NAME,UUID",
+                  "connection", "show"]).splitlines())
+        if len(parts) >= 2 and parts[0] == con_name
+    ]
     cmd = ["sudo", "-n", "nmcli", "connection", "add",
            "type", "wifi", "con-name", con_name,
            "ifname", "*", "ssid", ssid,
@@ -2423,6 +2547,9 @@ def wifi_add(ssid: str, password: str, hidden: bool = False,
         r = subprocess.run(cmd, capture_output=True, timeout=15)
         if r.returncode != 0:
             return False, (r.stderr + r.stdout).decode().strip()
+        for uuid in old_uuids:
+            subprocess.run(["sudo", "-n", "nmcli", "connection", "delete",
+                            "uuid", uuid], capture_output=True, timeout=10)
         # Jetzt versuchen hochzuziehen
         up = subprocess.run(["sudo", "-n", "nmcli", "connection", "up", con_name],
                             capture_output=True, timeout=30)
@@ -2577,6 +2704,7 @@ class KioskManager:
     DISPLAY_WAIT_SECONDS = 10.0
     WATCH_INTERVAL_SECONDS = 2.0
     VISIBILITY_CHECK_SECONDS = 15.0
+    LAYOUT_RETRY_SECONDS = 60.0
 
     def __init__(self):
         self.processes = {}     # idx -> Popen
@@ -2595,6 +2723,9 @@ class KioskManager:
         self._pending_monitor_layout_since = 0.0
         self._last_visibility_check = 0.0
         self.output_bindings = {}
+        self._failed_layouts = set()  # Layouts, die sich nicht reparieren liessen
+        self._failed_layouts_at = 0.0
+        self._geometry_changed = False  # start_screen hat xrandr veraendert
 
     def _start_unclutter(self) -> None:
         if self.unclutter_proc and self.unclutter_proc.poll() is None:
@@ -2602,14 +2733,9 @@ class KioskManager:
         if not shutil.which("unclutter"):
             log("unclutter nicht installiert - Mauszeiger bleibt sichtbar")
             return
-        # unclutter ist ein reines X11-Tool. Unter Wayland hat es keinen
-        # Zugriff auf den Cursor der nativen Wayland-Clients und bleibt
-        # wirkungslos. Wir starten es dann nicht.
-        if session_type() == "wayland":
-            log("Sitzungstyp ist Wayland - unclutter kann den Cursor nicht "
-                "ausblenden, wird übersprungen. Cursor-Ausblenden erfordert "
-                "eine X11-Sitzung.")
-            return
+        # unclutter ist ein reines X11-Tool. Die Kiosk-Fenster laufen auch
+        # unter Wayland als X11-Clients (XWayland); ueber nativen
+        # Wayland-Fenstern bleibt es wirkungslos.
         try:
             self.unclutter_proc = subprocess.Popen(
                 ["unclutter", "-idle", "0", "-root"],
@@ -2644,14 +2770,43 @@ class KioskManager:
         # gedrehter Monitor nach dem Zuruecksetzen bis zum Reboot gedreht.
         if not output or rotation not in SCREEN_ROTATIONS:
             return
+        wl_env = wayland_env()
+        if wl_env is not None:
+            # XWayland kann Ausgaenge nicht drehen, das darf nur der
+            # Compositor.
+            ok, msg = _wlr_randr(
+                ["--output", self._wayland_output(output, wl_env),
+                 "--transform", WAYLAND_TRANSFORMS[rotation]], wl_env)
+            if not ok:
+                log(f"Rotate-Fehler {output}: {msg}")
+            return
         try:
-            subprocess.run(["xrandr", "--output", output, "--rotate", rotation],
-                           env=self._env(), check=False, timeout=5)
+            r = subprocess.run(
+                ["xrandr", "--output", output, "--rotate", rotation],
+                env=self._env(), capture_output=True, timeout=5)
+            if r.returncode != 0:
+                log(f"Rotate-Fehler {output}: "
+                    + (r.stderr + r.stdout).decode("utf-8", "ignore").strip())
         except Exception as e:
             log(f"Rotate-Fehler {output}: {e}")
 
+    @staticmethod
+    def _wayland_output(output: str, env: dict) -> str:
+        position = next(
+            ((m["x"], m["y"]) for m in current_monitors(max_age=30)
+             if m["name"] == output), None)
+        return wayland_output_name(output, position, env)
+
     def _apply_resolution(self, output: str, mode: str) -> None:
         if not output or not CACHE_MODE_RE.fullmatch(mode or ""):
+            return
+        wl_env = wayland_env()
+        if wl_env is not None:
+            ok, msg = _wlr_randr(
+                ["--output", self._wayland_output(output, wl_env),
+                 "--mode", mode], wl_env)
+            log(f"Aufloesung {mode} auf {output} "
+                + ("gesetzt" if ok else f"abgelehnt: {msg}"))
             return
         try:
             r = subprocess.run(["xrandr", "--output", output, "--mode", mode],
@@ -2746,10 +2901,89 @@ class KioskManager:
         Kiosk-Fenster nicht anzeigen.
         """
         if not self._layout_needs_repair(monitors):
+            self._failed_layouts.clear()
             return monitors
+        # Laesst sich ein Layout nicht reparieren (z.B. Ausgang ohne Modus
+        # oder absichtlich gespiegelte Monitore), wuerde der Watchdog sonst
+        # alle zwei Sekunden xrandr aufrufen: Flackern und volles Log.
+        signature = self._layout_signature(monitors)
+        now = time.monotonic()
+        if (signature in self._failed_layouts
+                and now - self._failed_layouts_at < self.LAYOUT_RETRY_SECONDS):
+            return monitors
+        repaired = self._repair_monitor_layout(monitors, cfg)
+        if self._layout_needs_repair(repaired):
+            self._failed_layouts = {
+                signature, self._layout_signature(repaired)}
+            self._failed_layouts_at = now
+        else:
+            self._failed_layouts.clear()
+        return repaired
+
+    def _repair_wayland_layout(self, monitors: list, output_names: list,
+                               env: dict) -> list:
+        """Ueberlappende Ausgaenge beim Compositor nebeneinander legen."""
+        by_name = {m["name"]: m for m in self._active_monitors(monitors)}
+        args = []
+        expected = {}
+        x = 0
+        for name in output_names:
+            monitor = by_name.get(name)
+            if monitor is None:
+                continue
+            expected[name] = (x, 0)
+            target = wayland_output_name(
+                name, (monitor["x"], monitor["y"]), env)
+            args.extend(["--output", target, "--pos", f"{x},0"])
+            x += monitor["width"]
+        if not args:
+            return monitors
+        ok, msg = _wlr_randr(args, env)
+        if not ok:
+            log(f"Monitor-Layout konnte nicht aktiviert werden: {msg}")
+            return monitors
+        log("Monitor-Layout aktiviert: " + ", ".join(output_names))
+        return self._wait_for_wayland(lambda found: expected == {
+            m["name"]: (m["x"], m["y"]) for m in found
+            if m["name"] in expected}) or monitors
+
+    def _keep_wayland_order(self, before: list, after: list,
+                            env: dict) -> list:
+        """Reihenfolge nebeneinander stehender Monitore beibehalten.
+
+        labwc haengt einen gedrehten Ausgang ans rechte Ende des Desktops.
+        """
+        old = sorted(self._active_monitors(before), key=lambda m: m["x"])
+        new = {m["name"]: m for m in self._active_monitors(after)}
+        names = [m["name"] for m in old]
+        if (len(names) < 2 or set(names) != set(new)
+                or any(m["y"] != 0 for m in old)):
+            return after
+        x = 0
+        for name in names:
+            if (new[name]["x"], new[name]["y"]) != (x, 0):
+                return self._repair_wayland_layout(after, names, env)
+            x += new[name]["width"]
+        return after
+
+    @staticmethod
+    def _wait_for_wayland(ready, timeout: float = 3.0) -> list:
+        """XWayland uebernimmt Aenderungen des Compositors verzoegert."""
+        deadline = time.monotonic() + timeout
+        while True:
+            monitors = detect_monitors()
+            if ready(monitors) or time.monotonic() >= deadline:
+                return monitors
+            time.sleep(0.2)
+
+    def _repair_monitor_layout(self, monitors: list,
+                               cfg: dict | None = None) -> list:
         output_names = self._ordered_output_names(monitors, cfg)
         if not output_names:
             return monitors
+        wl_env = wayland_env()
+        if wl_env is not None:
+            return self._repair_wayland_layout(monitors, output_names, wl_env)
         rotations = {}
         resolutions = {}
         monitors_by_name = {m["name"]: m for m in monitors}
@@ -3123,17 +3357,23 @@ class KioskManager:
                 self._set_window_health(idx, False, monitor.get("name"))
                 return False
 
-        commands_ok = self._move_windows(win_ids, monitor, env, idx)
-        geometries = [
-            geometry for geometry in
-            (self._window_geometry(wid, env) for wid in win_ids)
-            if geometry is not None
-        ]
-        visible = (
-            any(self._window_covers_monitor(geometry, monitor)
-                for geometry in geometries)
-            if geometries else commands_ok
-        )
+        # Chromium legt zuerst kleine Hilfsfenster an, und der Fenstermanager
+        # setzt Groesse und Vollbild verzoegert um. Eine einzige sofortige
+        # Messung meldete deshalb "nicht sichtbar", worauf der Watchdog die
+        # Seite unnoetig neu startete.
+        while True:
+            commands_ok = self._move_windows(win_ids, monitor, env, idx)
+            visible, measured = self._any_window_covers(win_ids, monitor, env)
+            settle = time.monotonic() + 1.0
+            while measured and not visible and time.monotonic() < settle:
+                time.sleep(0.2)
+                visible, measured = self._any_window_covers(
+                    win_ids, monitor, env)
+            if not measured:
+                visible = commands_ok
+            if visible or not measured or time.monotonic() >= deadline:
+                break
+            win_ids = self._screen_window_ids(idx, env) or win_ids
         self._set_window_health(idx, visible, monitor.get("name"))
         if visible:
             log(f"Fenster fuer Bildschirm {idx} auf {monitor['name']} positioniert")
@@ -3141,6 +3381,17 @@ class KioskManager:
             log(f"Fenster fuer Bildschirm {idx} konnte nicht sichtbar auf "
                 f"{monitor['name']} positioniert werden")
         return visible
+
+    def _any_window_covers(self, win_ids: list[str], monitor: dict,
+                           env: dict) -> tuple[bool, bool]:
+        """(Fenster deckt den Monitor ab, mindestens ein Fenster messbar)"""
+        geometries = [
+            geometry for geometry in
+            (self._window_geometry(wid, env) for wid in win_ids)
+            if geometry is not None
+        ]
+        return (any(self._window_covers_monitor(geometry, monitor)
+                    for geometry in geometries), bool(geometries))
 
     def _move_windows(self, win_ids: list[str], monitor: dict, env: dict,
                       idx: int | None = None) -> bool:
@@ -3230,6 +3481,8 @@ class KioskManager:
             rotation = "normal"
         resolution = str(screen.get("resolution") or "").strip()
         geometry_changed = False
+        wayland = wayland_env()
+        before = current_monitors(max_age=30) if wayland is not None else []
         advertised = {
             str(mode.get("name")) for mode in monitor.get("available_modes", [])
             if isinstance(mode, dict)
@@ -3250,10 +3503,21 @@ class KioskManager:
         else:
             self.rotated_outputs.add(monitor["name"])
         if geometry_changed:
+            self._geometry_changed = True
             # Rotation und Aufloesung aendern Breite/Hoehe. Chromium und die
             # nachgelagerte Sichtbarkeitspruefung brauchen deshalb die
             # Geometrie nach dem xrandr-Aufruf, nicht den alten Snapshot.
-            refreshed = detect_monitors()
+            if wayland is not None:
+                refreshed = self._wait_for_wayland(lambda found: any(
+                    m["name"] == monitor["name"]
+                    and m.get("rotation", "normal") == rotation
+                    and (not resolution or m.get("geometry")
+                         != monitor.get("geometry"))
+                    for m in found))
+                refreshed = self._keep_wayland_order(
+                    before, refreshed, wayland)
+            else:
+                refreshed = detect_monitors()
             if monitor_query_succeeded():
                 if self._layout_needs_repair(refreshed):
                     # Ein groesser gewordener Monitor ueberlappt sonst seinen
@@ -3448,6 +3712,8 @@ class KioskManager:
             self._stop_unclutter()
 
         flags = cfg.get("chromium_flags", [])
+        self._geometry_changed = False
+        unchanged = []
         for idx, screen in enumerate(cfg["screens"]):
             if not screen.get("enabled", True):
                 self.stop_screen(idx)
@@ -3472,10 +3738,18 @@ class KioskManager:
                     or current_output != monitor["name"]):
                 self.start_screen(idx, screen, monitor, flags)
                 continue
-            # A geometry change may move Chromium to the primary monitor even
-            # when the output name stayed the same. Repair without interrupting
-            # the page that is still live.
-            self._verify_screen_window(idx, monitor, repair=True)
+            unchanged.append((idx, monitor))
+        # A geometry change may move Chromium to the primary monitor even
+        # when the output name stayed the same. Repair without interrupting
+        # the page that is still live. Rotating one monitor shifts its
+        # neighbours, so this needs the geometry after all restarts.
+        current = {}
+        if self._geometry_changed and unchanged:
+            current = {m["name"]: m
+                       for m in self._active_monitors(detect_monitors())}
+        for idx, monitor in unchanged:
+            self._verify_screen_window(
+                idx, current.get(monitor["name"], monitor), repair=True)
 
     def start_all(self, cfg: dict | None = None):
         self._start(cfg, restart_existing=True)
@@ -3833,10 +4107,32 @@ def _credentials_match(username: str, password: str) -> bool:
     return user_ok and pw_ok
 
 
+def _credentials_tag() -> str:
+    """Kennung der aktuellen Zugangsdaten fuer das Session-Cookie.
+
+    Ein neues Passwort beendet damit alle alten Anmeldungen. Der Hash selbst
+    darf nicht ins Cookie: es ist signiert, aber lesbar.
+    """
+    cfg = _auth_cfg()
+    secret = f"{cfg.get('username')}:{cfg.get('password_hash')}"
+    return hmac.new(app.secret_key, secret.encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
 def is_logged_in() -> bool:
     if not auth_enabled():
         return True
-    return session.get("user") == _auth_cfg().get("username")
+    return (session.get("user") == _auth_cfg().get("username")
+            and hmac.compare_digest(str(session.get("tag") or ""),
+                                    _credentials_tag()))
+
+
+def _refresh_login() -> None:
+    """Wer die Zugangsdaten gerade selbst geaendert hat, bleibt angemeldet."""
+    if auth_enabled():
+        session.permanent = True
+        session["user"] = _auth_cfg().get("username")
+        session["tag"] = _credentials_tag()
 
 
 def _wants_json() -> bool:
@@ -3890,7 +4186,10 @@ def index():
 # ------- Login / Logout -------
 def _safe_next(target: str) -> str:
     """Nur lokale Pfade als next= akzeptieren (Open-Redirect verhindern)."""
-    if not target or not target.startswith("/") or target.startswith("//"):
+    # Browser lesen "/\\host" wie "//host", und urlsplit entfernt Tabs und
+    # Zeilenumbrueche: aus "/<Tab>/host" wuerde eine fremde Adresse.
+    if (not target or not target.startswith("/") or target.startswith("//")
+            or "\\" in target or any(ord(c) < 32 for c in target)):
         return url_for("index")
     return target
 
@@ -3909,8 +4208,7 @@ def login():
         password = request.form.get("password") or ""
         if _credentials_match(username, password):
             session.clear()
-            session.permanent = True
-            session["user"] = _auth_cfg().get("username")
+            _refresh_login()
             session["login_at"] = int(time.time())
             log(f"Login erfolgreich: {username} von {request.remote_addr}")
             return redirect(_safe_next(request.form.get("next") or
@@ -3973,6 +4271,7 @@ def api_config():
     _, error = _store_config(new_cfg)
     if error:
         return jsonify({"ok": False, "error": error}), 400
+    _refresh_login()
     log("Config gespeichert")
     return jsonify({"ok": True})
 
@@ -3997,6 +4296,7 @@ def api_config_import():
         _, error = _store_config(data)
         if error:
             raise ValueError(error)
+        _refresh_login()
         log("Config importiert")
         return jsonify({"ok": True})
     except Exception as e:
@@ -4417,10 +4717,17 @@ def _monitor_power_vcgencmd(power_on: bool) -> tuple[bool, str]:
     return _run_monitor_power_cmd(["vcgencmd", "display_power", value])
 
 
+def _monitor_power_wlopm(power_on: bool) -> tuple[bool, str]:
+    return _run_monitor_power_cmd(
+        ["wlopm", "--on" if power_on else "--off", "*"], env=wayland_env())
+
+
 def set_monitor_power(power_on: bool) -> tuple[bool, str]:
     attempts = []
     sess = session_type()
     methods = []
+    if sess == "wayland" and shutil.which("wlopm"):
+        methods.append(("wlopm", _monitor_power_wlopm))
     if sess == "x11" and shutil.which("xset"):
         methods.append(("xset", _monitor_power_xset))
     if shutil.which("vcgencmd"):
@@ -4562,7 +4869,8 @@ def api_logs():
         with LOG_LOCK:
             if not LOG_FILE.exists():
                 return ""
-            with open(LOG_FILE, "r", encoding="utf-8") as f:
+            with open(LOG_FILE, "r", encoding="utf-8",
+                      errors="replace") as f:
                 text = f.read()[-20000:]
     except OSError:
         return ""
