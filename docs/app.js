@@ -1855,6 +1855,25 @@ document.getElementById("power-force").addEventListener("click", async () => {
   }
 });
 
+// ---------- Hilfe ----------
+function renderLicenses() {
+  const host = document.getElementById("help-licenses");
+  if (!host) return;
+  const link = (url, text) =>
+    `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(text)}</a>`;
+  host.innerHTML = (window.PISP_LICENSES || []).map(({group, items}) => `
+    <h3 class="license-group">${escape(t("help.group_" + group))}</h3>
+    <div class="table-wrap"><table class="license-table">
+      <thead><tr><th>${escape(t("help.col_name"))}</th><th>${escape(t("help.col_use"))}</th><th>${escape(t("help.col_license"))}</th></tr></thead>
+      <tbody>${items.map(item => `
+        <tr><td>${link(item.url, item.name)}</td>
+          <td>${escape(t("lib." + item.use))}</td>
+          <td>${link(item.licenseUrl, item.license)}${item.more ? " *" : ""}</td></tr>`).join("")}
+      </tbody></table></div>`).join("");
+}
+
+document.addEventListener("i18n-applied", renderLicenses);
+
 // ---------- Init ----------
 setInterval(refreshStatus, 5000);
 setInterval(refreshPresentation, 5000);

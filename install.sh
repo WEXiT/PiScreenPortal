@@ -66,6 +66,14 @@ if ! need_cmd unclutter; then
         || echo ">>> unclutter is not available; the cursor stays visible."
 fi
 
+# Wayland sessions (labwc/wayfire): rotation, resolution and display standby.
+for pkg in wlr-randr wlopm; do
+    if ! need_cmd "$pkg"; then
+        sudo apt-get install -y "$pkg" 2>/dev/null \
+            || echo ">>> $pkg is not available; only needed on Wayland."
+    fi
+done
+
 # Chromium package names differ between distributions.
 CHROMIUM_PKG=""
 for cand in chromium chromium-browser; do
@@ -198,12 +206,12 @@ chown -R "$USER_NAME":"$USER_GROUP" "$KR_AUTOSTART_DIR"
 DESKTOP_DIR="$USER_HOME/Desktop"
 if [ ! -d "$DESKTOP_DIR" ]; then
     mkdir -p "$DESKTOP_DIR"
-    chown "$USER_NAME":"$USER_NAME" "$DESKTOP_DIR"
+    chown "$USER_NAME":"$USER_GROUP" "$DESKTOP_DIR"
 fi
 DESKTOP_FILE="$DESKTOP_DIR/PiScreenPortal.desktop"
 OPEN_SCRIPT="$USER_HOME/.local/bin/piscreenportal-open-web.sh"
 mkdir -p "$USER_HOME/.local/bin"
-chown "$USER_NAME":"$USER_NAME" "$USER_HOME/.local" "$USER_HOME/.local/bin" 2>/dev/null || true
+chown "$USER_NAME":"$USER_GROUP" "$USER_HOME/.local" "$USER_HOME/.local/bin" 2>/dev/null || true
 cat > "$OPEN_SCRIPT" <<'EOF'
 #!/bin/sh
 export GNOME_KEYRING_CONTROL=
@@ -245,7 +253,7 @@ fi
 exec xdg-open http://localhost:2411
 EOF
 chmod +x "$OPEN_SCRIPT"
-chown "$USER_NAME":"$USER_NAME" "$OPEN_SCRIPT"
+chown "$USER_NAME":"$USER_GROUP" "$OPEN_SCRIPT"
 
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
@@ -260,7 +268,7 @@ Categories=Utility;
 StartupNotify=true
 EOF
 chmod +x "$DESKTOP_FILE"
-chown "$USER_NAME":"$USER_NAME" "$DESKTOP_FILE"
+chown "$USER_NAME":"$USER_GROUP" "$DESKTOP_FILE"
 # Some desktops require the launcher to be marked as trusted.
 if command -v gio >/dev/null 2>&1; then
     sudo -u "$USER_NAME" gio set "$DESKTOP_FILE" metadata::trusted true 2>/dev/null || true

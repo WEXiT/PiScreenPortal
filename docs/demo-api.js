@@ -26,8 +26,8 @@
 
   // --------- Fake state -------------------------------------------------
   const state = {
-    version: "10",
-    remoteVersion: "10",
+    version: "11",
+    remoteVersion: "11",
     kioskRunning: true,
     restarts: {},
     cfg: {

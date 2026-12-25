@@ -155,6 +155,7 @@ The installer handles everything:
 
 - Chromium (kiosk browser)
 - `unclutter`, `xrandr`, `xdotool`, `wmctrl`, `iw`, Avahi
+- `wlr-randr` and `wlopm` for Wayland sessions (rotation, resolution, display standby)
 - UxPlay (AirPlay receiver) – from apt or built from source
 - Python virtual environment + Flask + QR-code support (checks Python ≥ 3.9 and repairs a venv broken by an OS upgrade)
 - Sudo rules for `reboot`, `shutdown`, `nmcli`, `apt`
@@ -235,10 +236,11 @@ cd ~/PiScreenPortal && git pull --ff-only origin main && sudo systemctl restart 
 
 **Publishing a new version:** increment the build number in `VERSION` (the
 updater compares this file; it is shown as *build N* in the footer), commit and
-push it with the code changes, then create a GitHub release (`v4.1.0`, …).
+push it with the code changes, then create a GitHub release (`v4.2.0`, …).
 
 | Release | Build (`VERSION`) |
 |---|---|
+| v4.2.0 | 11 |
 | v4.1.0 | 10 |
 | v4.0.0 | 9 |
 
@@ -278,6 +280,7 @@ after the next successful monitor query.
 | No monitors detected | Check `xrandr --query` on the Pi. If it fails, the session isn't exposing outputs; reboot once and try again. |
 | Chromium on wrong monitor | *Screens → Identify monitors*, then set the output explicitly or use *Assign left to right* |
 | Pages swapped between the two monitors | *Screens → Identify monitors*, then *Swap screens* and *Save and apply* |
+| Rotation has no effect | On Wayland (default on newer Raspberry Pi OS) the package `wlr-randr` is required: `sudo apt install wlr-randr`. The reason is written to the log. |
 | A page is missing on one monitor | *Diagnostics → Run analysis now* while the page is missing; it shows outputs, Chromium windows and the latest log |
 | AirPlay device not visible | `systemctl status avahi-daemon` must be running; check firewall |
 | Keyring "unlock" dialog on the screen | *Settings → General → Disable GNOME keyring* (on by default), then reboot once. The installer moves old keyrings to `~/.local/share/keyrings.piscreenportal-backup-*` instead of deleting them. |
@@ -301,7 +304,7 @@ rm -rf ~/PiScreenPortal ~/Desktop/PiScreenPortal.desktop
 - **Frontend:** vanilla JS, no build step, custom lightweight i18n
 - **Kiosk:** Chromium with `--kiosk` and `--window-position`
 - **AirPlay:** [UxPlay](https://github.com/FDH2/UxPlay)
-- **Monitor layout:** `xrandr`
+- **Monitor layout:** `xrandr`, on Wayland `wlr-randr`
 - **Wi-Fi:** `nmcli` (NetworkManager)
 
 ## Project structure
@@ -310,11 +313,13 @@ rm -rf ~/PiScreenPortal ~/Desktop/PiScreenPortal.desktop
 PiScreenPortal/
 ├── app.py              # Flask backend + kiosk manager
 ├── requirements.txt
+├── THIRD_PARTY_LICENSES.md
 ├── install.sh          # one-shot installer
 ├── pi-kiosk.service    # systemd unit template
 ├── static/
 │   ├── app.js          # frontend logic
 │   ├── i18n.js         # translations (en, de)
+│   ├── licenses.js     # libraries and licenses shown under Help
 │   └── style.css
 ├── templates/
 │   ├── index.html
@@ -339,3 +344,14 @@ raspberry-pi flask stream pi kiosk raspberry airplay multi-monitor digital-signa
 ## License
 
 MIT © Dennis Reuther 2026
+
+All libraries and programs used by PiScreenPortal and their licenses are listed
+in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and in the web interface
+under *Help*.
+
+## Contact
+
+- Website: [241193.de](https://241193.de)
+- LinkedIn: [Dennis Reuther](https://www.linkedin.com/in/dennis-reuther-48a3ba24a/)
+- Email: [info@241193.de](mailto:info@241193.de)
+- GitHub: [WEXiT/werkblick](https://github.com/WEXiT/werkblick)

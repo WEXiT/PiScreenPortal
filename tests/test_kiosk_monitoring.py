@@ -56,6 +56,20 @@ import app as app_module
 from app import KioskManager, MaintenanceManager, parse_xrandr_monitors
 
 
+# Die Tests duerfen nicht davon abhaengen, ob xset, pkill oder wmctrl auf dem
+# Rechner installiert sind. Tests, die ein Werkzeug brauchen, melden es selbst.
+_NO_SYSTEM_TOOLS = patch.object(
+    app_module.shutil, "which", lambda name, *args, **kwargs: None)
+
+
+def setUpModule():
+    _NO_SYSTEM_TOOLS.start()
+
+
+def tearDownModule():
+    _NO_SYSTEM_TOOLS.stop()
+
+
 XRANDR_SAMPLE = """
 Screen 0: minimum 16 x 16, current 3840 x 1080, maximum 32767 x 32767
 lease-HDMI-A-2 disconnected (normal left inverted right x axis y axis)

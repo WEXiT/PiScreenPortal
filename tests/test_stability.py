@@ -9,7 +9,8 @@ from unittest.mock import patch
 import test_kiosk_monitoring  # noqa: F401  (installiert ggf. den Flask-Stub)
 import app as app_module
 from app import KioskManager, PresentationManager, parse_xrandr_monitors
-from test_kiosk_monitoring import XRANDR_SAMPLE
+from test_kiosk_monitoring import (  # noqa: F401
+    XRANDR_SAMPLE, setUpModule, tearDownModule)
 
 HAS_REAL_FLASK = hasattr(app_module.app, "test_client")
 

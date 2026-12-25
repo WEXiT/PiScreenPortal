@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 STATIC = ROOT / "static"
-COPIED_ASSETS = ("app.js", "i18n.js", "style.css", "logo.png", "support.jpg")
+COPIED_ASSETS = ("app.js", "i18n.js", "licenses.js", "style.css", "logo.png",
+                 "support.jpg")
 BANNER = (
     '<div class="demo-banner">Live demo &middot; simulated data, nothing is '
     'sent to a Raspberry Pi &middot; '
